@@ -26,6 +26,9 @@
     {"id": 23, "platform": "admin",   "q": "Какие права стоят на ключи сертификатов mTLS и как проверить сертификат сервиса командой openssl verify?", "expect": "wallet-infra/infra/env"},
     {"id": 24, "platform": "admin",   "q": "Какие каталоги есть в infra и что лежит в infra/diagrams?", "expect": "wallet-infra/README"},
     {"id": 25, "platform": "android", "q": "Как включить mTLS для служебного порта google-auth?", "expect": null},
-    {"id": 26, "platform": "android", "q": "Какие скрипты лежат в infra/env и что они делают?", "expect": null}
+    {"id": 26, "platform": "android", "q": "Какие скрипты лежат в infra/env и что они делают?", "expect": null},
+    {"id": 27, "platform": "web",     "q": "Как поменять пароль?", "expect": "wallet-web/user-guide"},
+    {"id": 28, "platform": "web",     "q": "Как исправить сумму в операции?", "expect": "wallet-web/user-guide"},
+    {"id": 29, "platform": "web",     "q": "Как добавить курс доллара на сегодня?", "expect": "wallet-web/user-guide"}
   ]
 }
