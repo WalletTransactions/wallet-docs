@@ -3,9 +3,10 @@
 
 Гоняет tests/quality/questions.json через POST {DOCS_URL}/api/docs/ask.
 Токены — файлами (в аргументах и выводе не светятся):
-  DOCS_TOKEN_ANDROID_FILE, DOCS_TOKEN_ADMIN_FILE — JWT с aud ∋ wallet-docs,
-  scope ∋ docs:ask, platform=android / role=admin (cookie `session` из веб-кабинета
-  живёт ~15 минут: перед замером положить свежий).
+  DOCS_TOKEN_ANDROID_FILE, DOCS_TOKEN_ADMIN_FILE, DOCS_TOKEN_WEB_FILE — JWT с
+  aud ∋ wallet-docs, scope ∋ docs:ask, platform=android / role=admin / веб-пользователь
+  role=user (cookie `session` из веб-кабинета живёт ~15 минут: перед замером положить
+  свежий).
 DOCS_URL по умолчанию http://localhost:8091 (гейтвей test-контура).
 
 Вердикт: верно — ответ не отказ и в sources есть ожидаемый раздел, либо expect=null

@@ -198,9 +198,11 @@ curl -sS -X POST http://127.0.0.1:8091/api/docs/ask -H "Authorization: Bearer $J
 
 ### Контрольный набор и замер (change `docs-answer-quality`, 2026-11-14)
 
-Набор — `tests/quality/questions.json` (20 вопросов: 12 Android, 8 админ; 6 из них `holdout`,
-при подборе не использовались), замер — `python3 -I scripts/quality.py`. Токены берутся из
-файлов `DOCS_TOKEN_ANDROID_FILE` / `DOCS_TOKEN_ADMIN_FILE` (cookie `session` живёт ~15 минут,
+Набор — `tests/quality/questions.json` (29 вопросов: 14 Android, 12 админ, 3 веб-пользователя;
+6 из них `holdout`, при подборе не использовались), замер — `python3 -I scripts/quality.py`.
+Токены берутся из файлов `DOCS_TOKEN_ANDROID_FILE` / `DOCS_TOKEN_ADMIN_FILE` /
+`DOCS_TOKEN_WEB_FILE` (вопросы с `platform: web` — веб-пользователь роли `user`;
+cookie `session` живёт ~15 минут,
 полный прогон занимает почти столько же — токен лучше обновлять перед запуском). `429` скрипт
 пережидает. Вердикт: верно — не отказ и в `sources` есть ожидаемый раздел (или `expect: null`
 и отказ); «ложный отказ» — раздел ожидался, а ответ отказ.
