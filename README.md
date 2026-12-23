@@ -162,7 +162,9 @@ curl -sS -X POST http://127.0.0.1:8091/api/docs/ask -H "Authorization: Bearer $J
 - `docs_index_total{result}` — `ok`, `unauthorized`, `bad_request`, `disabled`, `failed`.
 
 В журнале нет тел запросов (вопросов и текстов спек), есть только счётчики:
-`docs_search`, `docs_answered`, `docs_indexed`.
+`docs_search`, `docs_answered`, `docs_indexed`. У потокового ответа `request_finished` и метрика
+длительности HTTP показывают время до заголовков; полное время и время первого куска — в
+`docs_stream_finished` (`duration_ms`, `first_delta_ms`, `result`).
 
 ## Качество ответов (замер 2026-11-13, test, `gemma-4-e4b` без рассуждения)
 

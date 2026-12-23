@@ -132,18 +132,35 @@ void reply_stream(httplib::Response& res, std::shared_ptr<llm::ChatStream> strea
     res.status = 200;
     res.set_header("Cache-Control", "no-cache");
     res.set_header("X-Accel-Buffering", "no"); // nginx не копит поток
+    // httplib пишет access-лог ДО тела потока, и set_logger стирает контекст: request_finished
+    // показывает время до заголовков, а строки ниже без этого остались бы без trace_id.
     res.set_chunked_content_provider(
-        "text/event-stream", [stream, fragments = std::move(fragments)](std::size_t, httplib::DataSink& sink) {
+        "text/event-stream", [stream, fragments = std::move(fragments), trace_id = applog::current_trace_id(),
+                              user_id = applog::current_user_id()](std::size_t, httplib::DataSink& sink) {
+            applog::set_trace_id(trace_id);
+            applog::set_user(user_id);
+            applog::set_route("POST /api/docs/ask");
+            double first_delta_ms = 0;
+            // Последняя строка лога запроса; таймер запущен в pre_routing на этом же потоке.
+            auto finish = [&](const char* result) {
+                applog::info("docs stream finished", {{"event", "docs_stream_finished"},
+                                                      {"result", result},
+                                                      {"first_delta_ms", first_delta_ms},
+                                                      {"duration_ms", applog::request_duration_ms()}});
+                applog::clear_request_context();
+            };
             answer::MarkerFilter markers;
             auto send_text = [&](const std::string& text) {
-                return text.empty() || send_event(sink, "delta", json{{"text", text}});
+                if (text.empty()) return true;
+                if (first_delta_ms == 0) first_delta_ms = applog::request_duration_ms();
+                return send_event(sink, "delta", json{{"text", text}});
             };
             llm::ChatResult r = stream->read([&](const std::string& text) {
                 return sink.is_writable() && send_text(markers.push(text));
             });
             if (r.error == "stopped") {
                 metrics::inc_counter(kAskMetric, kAskHelp, "result", "client_gone");
-                applog::info("client left, answer cancelled", {{"event", "docs_client_gone"}});
+                finish("client_gone");
                 return false;
             }
             if (r.ok) {
@@ -154,6 +171,7 @@ void reply_stream(httplib::Response& res, std::shared_ptr<llm::ChatStream> strea
                 send_event(sink, "error", json{{"error", "llm_unavailable"}});
             }
             sink.done();
+            finish(r.ok ? "answered" : "llm_unavailable");
             return true;
         });
 }
