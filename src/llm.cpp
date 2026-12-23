@@ -1,8 +1,10 @@
 #include "llm.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 
+#include "chat_stream.hpp"
 #include "httplib.h"
 
 namespace llm {
@@ -173,6 +175,57 @@ private:
     BaseUrl base_;
 };
 
+class HttpChatStream : public ChatStream {
+public:
+    HttpChatStream(std::unique_ptr<httplib::Client> cli, httplib::ClientImpl::StreamHandle handle,
+                   std::chrono::steady_clock::time_point deadline)
+        : cli_(std::move(cli)), handle_(std::move(handle)), deadline_(deadline) {}
+
+    ChatResult read(const OnDelta& on_delta) override {
+        // Сервер, проигнорировавший stream, отвечает обычным JSON.
+        const bool sse = handle_.response->get_header_value("Content-Type").rfind("text/event-stream", 0) == 0;
+        std::string body;
+        bool stopped = false;
+        chatstream::SseParser parser;
+        chatstream::Assembler assembler([&](const std::string& text) {
+            if (!stopped && !on_delta(text)) stopped = true;
+        });
+        char buf[8192];
+        for (ssize_t n; !assembler.done() && !assembler.bad() && (n = handle_.read(buf, sizeof buf)) > 0;) {
+            if (std::chrono::steady_clock::now() > deadline_) return failed("deadline");
+            if (sse) {
+                parser.feed(buf, static_cast<std::size_t>(n), [&](const std::string& d) { assembler.on_data(d); });
+            } else {
+                body.append(buf, static_cast<std::size_t>(n));
+            }
+            if (stopped || !on_delta("")) return failed("stopped");
+        }
+        if (!sse) {
+            ChatResult r = parse_chat(handle_.response->status, body);
+            if (r.ok && !on_delta(r.content)) return failed("stopped");
+            return r;
+        }
+        if (assembler.bad()) return failed("bad_response");
+        if (!assembler.finished()) return failed("truncated");
+        ChatResult r;
+        r.content = strip_think(assembler.content());
+        if (r.content.empty()) return failed("empty_answer");
+        r.ok = true;
+        return r;
+    }
+
+private:
+    static ChatResult failed(const char* error) {
+        ChatResult r;
+        r.error = error;
+        return r;
+    }
+
+    std::unique_ptr<httplib::Client> cli_;
+    httplib::ClientImpl::StreamHandle handle_; // закрытие рвёт соединение — LM Studio бросает генерацию
+    std::chrono::steady_clock::time_point deadline_;
+};
+
 class HttpChat : public Chat {
 public:
     explicit HttpChat(HttpOptions opts) : opts_(std::move(opts)), base_(split_base_url(opts_.url)) {}
@@ -187,6 +240,34 @@ public:
             return r;
         }
         return parse_chat(res->status, res->body);
+    }
+
+    ChatOpen open(const std::string& system, const std::string& user) override {
+        ChatOpen out;
+        if (base_.origin.empty()) {
+            out.error = "llm_disabled";
+            return out;
+        }
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(opts_.timeout_ms);
+        auto cli = std::make_unique<httplib::Client>(base_.origin);
+        cli->set_connection_timeout(2, 0);
+        cli->set_read_timeout(opts_.timeout_ms / 1000, (opts_.timeout_ms % 1000) * 1000);
+        httplib::Headers headers;
+        if (!opts_.api_key.empty()) headers.emplace("Authorization", "Bearer " + opts_.api_key);
+        json body = chat_body(opts_.model, system, user, opts_.reasoning_effort);
+        body["stream"] = true;
+        auto handle =
+            cli->open_stream("POST", base_.path + "/chat/completions", {}, headers, body.dump(), "application/json");
+        if (!handle.is_valid()) {
+            out.error = httplib::to_string(handle.error);
+            return out;
+        }
+        if (handle.response->status < 200 || handle.response->status >= 300) {
+            out.error = "http_" + std::to_string(handle.response->status);
+            return out;
+        }
+        out.stream = std::make_unique<HttpChatStream>(std::move(cli), std::move(handle), deadline);
+        return out;
     }
 
 private:

@@ -1,6 +1,8 @@
 #include "http_api.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <memory>
 
 #include "answer.hpp"
 #include "indexer.hpp"
@@ -89,6 +91,73 @@ void handle_status(const Deps& deps, const httplib::Request& req, httplib::Respo
     reply(res, 200, json{{"enabled", true}});
 }
 
+bool wants_event_stream(const httplib::Request& req) {
+    std::string accept = req.get_header_value("Accept");
+    std::transform(accept.begin(), accept.end(), accept.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return accept.find("text/event-stream") != std::string::npos;
+}
+
+void count_llm_failure(const std::string& error) {
+    metrics::inc_counter(kAskMetric, kAskHelp, "result", "llm_unavailable");
+    applog::warn("llm call failed", {{"event", "docs_llm_failed"}, {"error", error}});
+}
+
+// Итог по полному тексту модели — общий для JSON и потока.
+json finish_answer(const std::string& content, const std::vector<store::Hit>& fragments) {
+    answer::Cited cited = answer::cite(content, fragments);
+    if (cited.sources.empty()) {
+        metrics::inc_counter(kNoSourcesMetric, kNoSourcesHelp, "reason", "no_citations");
+    }
+    metrics::inc_counter(kAskMetric, kAskHelp, "result", "answered");
+    if (cited.sources.empty() && cited.answer.find(answer::kNotFound) != std::string::npos) {
+        metrics::inc_counter(kRefusalMetric, kRefusalHelp, "stage", "llm");
+    }
+    json sources = json::array();
+    for (const answer::Source& s : cited.sources) {
+        sources.push_back({{"repo", s.repo}, {"capability", s.capability}, {"heading", s.heading}});
+    }
+    applog::info("docs answered", {{"event", "docs_answered"}, {"sources", cited.sources.size()}});
+    return json{{"answer", cited.answer}, {"sources", sources}};
+}
+
+bool send_event(httplib::DataSink& sink, const char* event, const json& data) {
+    std::string frame = std::string("event: ") + event + "\ndata: " +
+                        data.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
+    return sink.write(frame.data(), frame.size());
+}
+
+// Ответ потоком (docs-answer-stream): модель уже ответила 2xx, дальше ошибки — событием.
+void reply_stream(httplib::Response& res, std::shared_ptr<llm::ChatStream> stream, std::vector<store::Hit> fragments) {
+    res.status = 200;
+    res.set_header("Cache-Control", "no-cache");
+    res.set_header("X-Accel-Buffering", "no"); // nginx не копит поток
+    res.set_chunked_content_provider(
+        "text/event-stream", [stream, fragments = std::move(fragments)](std::size_t, httplib::DataSink& sink) {
+            answer::MarkerFilter markers;
+            auto send_text = [&](const std::string& text) {
+                return text.empty() || send_event(sink, "delta", json{{"text", text}});
+            };
+            llm::ChatResult r = stream->read([&](const std::string& text) {
+                return sink.is_writable() && send_text(markers.push(text));
+            });
+            if (r.error == "stopped") {
+                metrics::inc_counter(kAskMetric, kAskHelp, "result", "client_gone");
+                applog::info("client left, answer cancelled", {{"event", "docs_client_gone"}});
+                return false;
+            }
+            if (r.ok) {
+                send_text(markers.finish());
+                send_event(sink, "done", finish_answer(r.content, fragments));
+            } else {
+                count_llm_failure(r.error);
+                send_event(sink, "error", json{{"error", "llm_unavailable"}});
+            }
+            sink.done();
+            return true;
+        });
+}
+
 void handle_ask(const Deps& deps, const httplib::Request& req, httplib::Response& res) {
     applog::set_route("POST /api/docs/ask");
     docsaccess::Identity id;
@@ -163,28 +232,26 @@ void handle_ask(const Deps& deps, const httplib::Request& req, httplib::Response
         return;
     }
 
-    llm::ChatResult r = deps.chat->complete(answer::system_prompt(), answer::user_prompt(question, fragments));
-    if (!r.ok) {
-        metrics::inc_counter(kAskMetric, kAskHelp, "result", "llm_unavailable");
-        applog::warn("llm call failed", {{"event", "docs_llm_failed"}, {"error", r.error}});
-        reply_error(res, 503, "llm_unavailable");
+    const std::string system = answer::system_prompt();
+    const std::string user = answer::user_prompt(question, fragments);
+    if (wants_event_stream(req)) {
+        llm::ChatOpen opened = deps.chat->open(system, user);
+        if (!opened.stream) {
+            count_llm_failure(opened.error);
+            reply_error(res, 503, "llm_unavailable");
+            return;
+        }
+        reply_stream(res, std::move(opened.stream), std::move(fragments));
         return;
     }
 
-    answer::Cited cited = answer::cite(r.content, fragments);
-    if (cited.sources.empty()) {
-        metrics::inc_counter(kNoSourcesMetric, kNoSourcesHelp, "reason", "no_citations");
+    llm::ChatResult r = deps.chat->complete(system, user);
+    if (!r.ok) {
+        count_llm_failure(r.error);
+        reply_error(res, 503, "llm_unavailable");
+        return;
     }
-    metrics::inc_counter(kAskMetric, kAskHelp, "result", "answered");
-    if (cited.sources.empty() && cited.answer.find(answer::kNotFound) != std::string::npos) {
-        metrics::inc_counter(kRefusalMetric, kRefusalHelp, "stage", "llm");
-    }
-    json sources = json::array();
-    for (const answer::Source& s : cited.sources) {
-        sources.push_back({{"repo", s.repo}, {"capability", s.capability}, {"heading", s.heading}});
-    }
-    applog::info("docs answered", {{"event", "docs_answered"}, {"sources", cited.sources.size()}});
-    reply(res, 200, json{{"answer", cited.answer}, {"sources", sources}});
+    reply(res, 200, finish_answer(r.content, fragments));
 }
 
 void handle_index(const Deps& deps, const httplib::Request& req, httplib::Response& res) {

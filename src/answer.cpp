@@ -127,4 +127,52 @@ Cited cite(const std::string& llm_answer, const std::vector<store::Hit>& fragmen
     return out;
 }
 
+std::string MarkerFilter::push(const std::string& chunk) {
+    buf_ += chunk;
+    return drain(false);
+}
+
+std::string MarkerFilter::finish() { return drain(true); }
+
+std::string MarkerFilter::drain(bool final) {
+    // Маркер длиннее — уже не ссылка, а текст: не держим его до конца ответа.
+    constexpr std::size_t kMaxMarker = 64;
+    std::string out;
+    std::vector<long> numbers;
+    while (!buf_.empty()) {
+        // Пробелы перед возможным маркером: выйдут или исчезнут вместе с решением о нём.
+        std::size_t p = buf_.find_first_of(" [");
+        if (p == std::string::npos) p = buf_.size();
+        out.append(buf_, 0, p);
+        buf_.erase(0, p);
+        std::size_t open = buf_.find_first_not_of(' ');
+        if (open == std::string::npos) { // пусто или одни пробелы
+            if (final) {
+                out += buf_;
+                buf_.clear();
+            }
+            break;
+        }
+        if (buf_[open] != '[') {
+            out.append(buf_, 0, open);
+            buf_.erase(0, open);
+            continue;
+        }
+        std::size_t len = parse_marker(buf_, open, numbers);
+        if (len == 0) {
+            bool may_grow = buf_.size() - open <= kMaxMarker &&
+                            buf_.find_first_not_of("0123456789, ", open + 1) == std::string::npos;
+            if (may_grow && !final) break;
+            out.append(buf_, 0, open + 1);
+            buf_.erase(0, open + 1);
+            continue;
+        }
+        std::size_t after = open + len;
+        if (after == buf_.size() && !final) break; // от следующего знака зависит судьба пробелов
+        bool drop = after == buf_.size() || drops_space_before(buf_[after]);
+        buf_.erase(drop ? 0 : open, drop ? after : len);
+    }
+    return out;
+}
+
 } // namespace answer

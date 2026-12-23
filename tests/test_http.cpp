@@ -386,3 +386,111 @@ TEST(index_body_too_large_413) {
     REQUIRE(r);
     CHECK_EQ(r->status, 413);
 }
+
+namespace {
+
+struct Event {
+    std::string name;
+    json data;
+};
+
+std::vector<Event> events(const std::string& body) {
+    std::vector<Event> out;
+    for (std::size_t p = 0; p < body.size();) {
+        std::size_t end = body.find("\n\n", p);
+        if (end == std::string::npos) break;
+        std::string f = body.substr(p, end - p);
+        std::size_t d = f.find("\ndata: ");
+        out.push_back({f.substr(7, d - 7), json::parse(f.substr(d + 7))});
+        p = end + 2;
+    }
+    return out;
+}
+
+httplib::Headers stream_headers(const std::string& token) {
+    return {{"Authorization", "Bearer " + token}, {"Accept", "text/event-stream"}};
+}
+
+httplib::Result ask_stream(Harness& h, const std::string& token, const std::string& question) {
+    return h.client().Post("/api/docs/ask", stream_headers(token), json{{"question", question}}.dump(), "application/json");
+}
+
+long asked(const std::string& result) {
+    std::string text = metrics::render();
+    std::string key = "docs_answers_total{result=\"" + result + "\"} ";
+    std::size_t p = text.find(key);
+    return p == std::string::npos ? 0 : std::stol(text.substr(p + key.size()));
+}
+
+} // namespace
+
+TEST(ask_stream_deltas_then_done_equal_to_json) {
+    Harness h;
+    h.seed();
+    h.chat.reply = "Синхронизация описана [1].";
+    auto plain = h.ask_q(android(), "синхронизация");
+    CHECK_EQ(plain->get_header_value("Content-Type"), "application/json; charset=utf-8");
+    long before = asked("answered");
+    h.chat.chunks = {"Синхронизация ", "описана [", "1", "]."};
+    auto r = ask_stream(h, android(), "синхронизация");
+    REQUIRE(r);
+    CHECK_EQ(r->status, 200);
+    CHECK_EQ(r->get_header_value("Content-Type"), "text/event-stream");
+    auto ev = events(r->body);
+    REQUIRE(ev.size() >= 3);
+    std::string text;
+    for (std::size_t i = 0; i + 1 < ev.size(); ++i) {
+        CHECK_EQ(ev[i].name, "delta");
+        text += ev[i].data["text"].get<std::string>();
+    }
+    CHECK_EQ(text, "Синхронизация описана.");
+    CHECK_EQ(ev.back().name, "done");
+    CHECK_EQ(ev.back().data, json::parse(plain->body));
+    CHECK_EQ(asked("answered"), before + 1);
+}
+
+TEST(ask_stream_plain_json_when_no_generation) {
+    Harness h;
+    h.seed();
+    auto none = ask_stream(h, android(), "Какая погода в Москве?");
+    CHECK_EQ(none->status, 200);
+    CHECK_EQ(json::parse(none->body), json({{"answer", "В описании системы этого нет."}, {"sources", json::array()}}));
+    CHECK_EQ(ask_stream(h, android(), " ")->status, 400);
+    CHECK_EQ(ask_stream(h, "bad", "синхронизация")->status, 401);
+    CHECK_EQ(ask_stream(h, testkeys::token("user", "other"), "синхронизация")->status, 403);
+    h.chat.fail = true;
+    auto down = ask_stream(h, android(), "синхронизация");
+    CHECK_EQ(down->status, 503);
+    CHECK_EQ(json::parse(down->body), json({{"error", "llm_unavailable"}}));
+    for (int i = 0; i < 4; ++i) ask_stream(h, android(), "синхронизация");
+    CHECK_EQ(ask_stream(h, android(), "синхронизация")->status, 429);
+}
+
+TEST(ask_stream_broken_midway) {
+    Harness h;
+    h.seed();
+    h.chat.chunks = {"Раз ", "два "};
+    h.chat.break_stream = true;
+    long answered = asked("answered"), failed = asked("llm_unavailable");
+    auto r = ask_stream(h, android(), "синхронизация");
+    CHECK_EQ(r->status, 200);
+    auto ev = events(r->body);
+    REQUIRE(!ev.empty());
+    CHECK_EQ(ev.back().name, "error");
+    CHECK_EQ(ev.back().data, json({{"error", "llm_unavailable"}}));
+    CHECK_EQ(asked("answered"), answered);
+    CHECK_EQ(asked("llm_unavailable"), failed + 1);
+}
+
+TEST(ask_stream_client_left_stops_llm) {
+    Harness h;
+    h.seed();
+    h.chat.chunks.assign(40, "слово ещё");
+    h.chat.chunk_delay_ms = 50;
+    auto r = h.client().Post("/api/docs/ask", stream_headers(android()), json{{"question", "синхронизация"}}.dump(),
+                             "application/json", [](const char*, std::size_t) { return false; });
+    CHECK(!r);
+    for (int i = 0; i < 40 && !h.chat.stopped; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(h.chat.stopped);
+    CHECK(h.chat.sent < 20);
+}

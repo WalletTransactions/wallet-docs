@@ -43,7 +43,7 @@ Jenkins ──────── X-Index-Token ─ PUT /docs/index/{repo} (се�
 | Метод и путь | Что делает |
 |---|---|
 | `GET /api/docs/status` | `200 {"enabled":true}`, если раздел доступен пользователю; `403` при пустой области. От LLM и базы не зависит |
-| `POST /api/docs/ask` | `{"question"}` (1–1000 символов) → `{"answer","sources":[{"repo","capability","heading"}]}` |
+| `POST /api/docs/ask` | `{"question"}` (1–1000 символов) → `{"answer","sources":[{"repo","capability","heading"}]}`; с `Accept: text/event-stream` — потоком |
 | `PUT /docs/index/{repo}` | `{"files":[{"path","content"}]}` → `{"repo","chunks","embedded","reused","skipped"}` |
 | `GET /healthz`, `/version`, `/metrics`, `/openapi.yaml`, `/docs` | служебные, без аутентификации |
 
@@ -61,6 +61,11 @@ Jenkins ──────── X-Index-Token ─ PUT /docs/index/{repo} (се�
    фрагмента после утверждений. В `sources` попадают фрагменты, на которые есть ссылки, в
    порядке первой ссылки и без повторов. Маркеры `[n]` из `answer` удаляются. LLM
    недоступна — `503 {"error":"llm_unavailable"}`, база — `503 {"error":"database_unavailable"}`.
+6. С `Accept: text/event-stream` текст идёт событиями `delta` (`{"text"}`, без маркеров `[n]`
+   и `<think>`), в конце `done` — тот же объект, что в JSON-ответе. Модель оборвалась посреди
+   ответа — `error` (`{"error":"llm_unavailable"}`) без `done`. Всё, что решается до первого
+   куска (`400`–`503`, отказ из п. 4), приходит обычным JSON. Клиент закрыл соединение —
+   запрос к LLM прерывается, `docs_answers_total{result="client_gone"}`.
 
 ### Заливка индекса
 
@@ -98,6 +103,8 @@ curl -sS -X PUT http://127.0.0.1:8089/docs/index/android-wallet \
 # Вопрос (через гейтвей контура):
 curl -sS -X POST http://127.0.0.1:8091/api/docs/ask -H "Authorization: Bearer $JWT" \
     -H 'Content-Type: application/json' -d '{"question":"Как работает синхронизация?"}'
+
+# То же потоком: добавить -N и -H 'Accept: text/event-stream'.
 ```
 
 ## Конфигурация
@@ -146,7 +153,7 @@ curl -sS -X POST http://127.0.0.1:8091/api/docs/ask -H "Authorization: Bearer $J
 Кроме `http_requests_total` и `http_request_duration_seconds`:
 
 - `docs_answers_total{result}` — `answered`, `not_found`, `bad_request`, `rate_limited`,
-  `llm_unavailable`, `database_unavailable`;
+  `llm_unavailable`, `database_unavailable`, `client_gone` (клиент закрыл поток);
 - `docs_answers_without_sources_total` — ответы LLM без единой ссылки `[n]`;
 - `docs_refusals_total{stage}` — отказы «В описании системы этого нет.»: `no_fragments` — поиск
   ничего не нашёл (LLM не вызывалась), `llm` — отказ дала модель (по ним считается доля ложных

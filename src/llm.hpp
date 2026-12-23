@@ -5,6 +5,7 @@
 // подставляли заглушки.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -58,10 +59,28 @@ ChatResult parse_chat(int http_status, const std::string& body);
 // Вырезает рассуждения <think>…</think> и пробелы по краям.
 std::string strip_think(const std::string& content);
 
+// Кусок видимого текста; пустой — модель прислала данные без текста (проверка, жив ли
+// получатель). false — прервать чтение.
+using OnDelta = std::function<bool(const std::string&)>;
+
+// Открытый ответ модели: 2xx уже получен, текст ещё идёт.
+class ChatStream {
+public:
+    virtual ~ChatStream() = default;
+    // Читает до конца. ok — модель закончила ответ; error "stopped" — прервал on_delta.
+    virtual ChatResult read(const OnDelta& on_delta) = 0;
+};
+
+struct ChatOpen {
+    std::unique_ptr<ChatStream> stream; // nullptr — отказ, причина в error
+    std::string error;
+};
+
 class Chat {
 public:
     virtual ~Chat() = default;
     virtual ChatResult complete(const std::string& system, const std::string& user) = 0;
+    virtual ChatOpen open(const std::string& system, const std::string& user) = 0;
 };
 
 struct HttpOptions {

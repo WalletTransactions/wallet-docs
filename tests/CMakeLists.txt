@@ -2,6 +2,7 @@ add_executable(wallet_docs_tests
     test_main.cpp
     test_access.cpp
     test_answer.cpp
+    test_chat_stream.cpp
     test_chunking.cpp
     test_config.cpp
     test_http.cpp
