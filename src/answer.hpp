@@ -47,4 +47,17 @@ struct Cited {
 // возвращается как есть, sources пуст.
 Cited cite(const std::string& llm_answer, const std::vector<store::Hit>& fragments);
 
+// То же удаление маркеров для ответа, который приходит кусками: придерживает хвост, пока не
+// ясно, маркер ли это. Склейка push() и finish() равна answer из cite с точностью до пробелов
+// по краям.
+class MarkerFilter {
+public:
+    std::string push(const std::string& chunk);
+    std::string finish();
+
+private:
+    std::string drain(bool final);
+    std::string buf_;
+};
+
 } // namespace answer

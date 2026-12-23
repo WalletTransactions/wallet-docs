@@ -56,6 +56,7 @@ configure_file(
 add_library(wallet_docs_core STATIC
     src/access.cpp
     src/answer.cpp
+    src/chat_stream.cpp
     src/chunking.cpp
     src/config.cpp
     src/db.cpp

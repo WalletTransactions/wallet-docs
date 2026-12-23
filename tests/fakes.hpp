@@ -3,8 +3,12 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <map>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "llm.hpp"
@@ -104,6 +108,45 @@ public:
         r.ok = true;
         r.content = reply;
         return r;
+    }
+
+    // Поток: chunks по очереди (пусто — reply одним куском); break_stream — обрыв после них.
+    std::vector<std::string> chunks;
+    bool break_stream = false;
+    int chunk_delay_ms = 0;
+    std::atomic<int> sent{0};
+    std::atomic<bool> stopped{false};
+
+    llm::ChatOpen open(const std::string&, const std::string& user) override {
+        ++calls;
+        last_user = user;
+        llm::ChatOpen out;
+        if (fail) {
+            out.error = "Connection";
+            return out;
+        }
+        struct Stream : llm::ChatStream {
+            FakeChat& c;
+            explicit Stream(FakeChat& chat) : c(chat) {}
+            llm::ChatResult read(const llm::OnDelta& on_delta) override {
+                llm::ChatResult r;
+                for (const auto& chunk : c.chunks.empty() ? std::vector<std::string>{c.reply} : c.chunks) {
+                    if (!on_delta(chunk)) {
+                        c.stopped = true;
+                        r.error = "stopped";
+                        return r;
+                    }
+                    ++c.sent;
+                    r.content += chunk;
+                    if (c.chunk_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(c.chunk_delay_ms));
+                }
+                r.ok = !c.break_stream;
+                if (!r.ok) r.error = "truncated";
+                return r;
+            }
+        };
+        out.stream = std::make_unique<Stream>(*this);
+        return out;
     }
 };
 

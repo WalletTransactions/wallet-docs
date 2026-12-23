@@ -63,6 +63,12 @@ paths:
         найденным фрагментам. Нет подходящих фрагментов — `answer` «В описании системы этого
         нет.» без вызова LLM. `sources` — фрагменты, на которые ссылается ответ, в порядке
         первой ссылки, без повторов. Не больше 6 вопросов в минуту на пользователя.
+
+        С `Accept: text/event-stream` ответ идёт потоком: события `delta` — `{"text"}` по мере
+        генерации, в конце `done` — тот же объект, что в JSON-ответе (клиент заменяет им
+        накопленный текст). Модель оборвалась посреди ответа — событие `error` —
+        `{"error":"llm_unavailable"}` без `done`. Ошибки до первого куска и отказ без вызова LLM
+        приходят обычным JSON: различать по `Content-Type`.
       security:
         - bearer: []
         - session: []
@@ -87,6 +93,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Answer"
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                event: delta
+                data: {"text":"Синхронизация идёт"}
+
+                event: done
+                data: {"answer":"Синхронизация идёт раз в час.","sources":[]}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
